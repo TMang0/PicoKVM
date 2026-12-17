@@ -247,7 +247,7 @@ class SenderApp:
 
     def activate_capture(self, event=None):
         if self.connection is None:
-            messagebox.showinfo("PicoKVM", "Primero conecta con la Pico.")
+            self.set_status("Configura la Pico antes de conectar")
             return
         self.capture_enabled = True
         self.last_mouse = (event.x, event.y) if event else None
