@@ -35,7 +35,7 @@ def discover_devices(on_result=None):
 
     def probe(host):
         try:
-            info = device_info(host, timeout=0.25)
+            info = device_info(host, timeout=0.8)
             if info.get("ok"):
                 return host, info
         except OSError:

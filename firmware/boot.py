@@ -6,7 +6,7 @@ import usb_cdc
 usb_hid.enable((usb_hid.Device.KEYBOARD, usb_hid.Device.MOUSE))
 
 try:
-    os.stat("/config.json")
+    os.stat("/configured.ok")
 except OSError:
     pass
 else:

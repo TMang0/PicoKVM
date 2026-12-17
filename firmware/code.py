@@ -81,6 +81,22 @@ def connect_wifi(config):
         return False
 
 
+def mark_configured():
+    with open("/configured.ok", "w") as file:
+        file.write("ok\n")
+    log("Wi-Fi verificado; ocultando almacenamiento USB")
+    time.sleep(0.5)
+    microcontroller.reset()
+
+
+def marker_exists():
+    try:
+        os.stat("/configured.ok")
+    except OSError:
+        return False
+    return True
+
+
 def receive_exact(client, length):
     data = bytearray()
     while len(data) < length:
@@ -256,10 +272,14 @@ if config is None:
     provision_from_usb()
 
 if connect_wifi(config):
+    if not marker_exists():
+        mark_configured()
     serve(config, hid)
 while True:
     log("sin Wi-Fi; reintentando en 10 segundos")
     time.sleep(10)
     if connect_wifi(config):
+        if not marker_exists():
+            mark_configured()
         serve(config, hid)
 
