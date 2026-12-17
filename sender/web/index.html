@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PicoKVM - PC emisor</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>PicoKVM</h1>
+        <p id="status">Desconectado</p>
+      </div>
+      <span class="pill">Solo red local</span>
+    </header>
+
+    <section>
+      <h2>1. Configurar Pico por USB</h2>
+      <p>Conecta la Pico al emisor. Debe aparecer la unidad <code>CIRCUITPY</code>.</p>
+      <form id="setup-form">
+        <label>SSID <input id="ssid" required autocomplete="off"></label>
+        <label>Contraseña Wi-Fi <input id="password" type="password" required></label>
+        <button type="submit">Configurar Pico</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>2. Conectar</h2>
+      <div class="row">
+        <label class="grow">IP o hostname
+          <input id="host" value="192.168.4.1" autocomplete="off">
+        </label>
+        <button id="discover">Buscar en red</button>
+        <button id="connect">Conectar</button>
+      </div>
+      <div id="devices" class="devices"></div>
+    </section>
+
+    <section>
+      <h2>3. Control</h2>
+      <div id="control" tabindex="0">
+        <strong>Configura y conecta la Pico</strong>
+        <span>Después haz clic aquí para capturar teclado y ratón. Escape libera el control.</span>
+      </div>
+    </section>
+    <div id="message" role="status" aria-live="polite"></div>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

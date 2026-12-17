@@ -6,7 +6,7 @@ local network. The receiver PC does not need any software.
 ## Requirements
 
 - Raspberry Pi Pico W.
-- Python 3 with Tkinter.
+- Python 3.
 - Data-capable USB cable.
 
 ## Installation
@@ -54,7 +54,7 @@ local. El PC receptor no necesita instalar software.
 ## Requisitos
 
 - Raspberry Pi Pico W.
-- Python 3 con Tkinter.
+- Python 3.
 - Cable USB de datos.
 
 ## Instalación
