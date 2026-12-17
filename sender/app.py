@@ -125,7 +125,7 @@ class SenderApp:
         if self.connection is not None:
             try:
                 self.connection.ping()
-            except OSError:
+            except (OSError, EOFError, ValueError):
                 self.disconnect()
         self.root.after(5000, self.heartbeat)
 
@@ -198,7 +198,7 @@ class SenderApp:
 
         def configure():
             try:
-                provision(host, ssid, password, self.config["token"])
+                provision(ssid, password, self.config["token"])
             except (OSError, PicoKVMProtocolError) as error:
                 self.events.put(lambda: self.provision_failed(str(error)))
                 return
@@ -216,7 +216,8 @@ class SenderApp:
         self.set_status("Pico configurada; se está conectando al Wi-Fi")
         messagebox.showinfo(
             "PicoKVM",
-            "La Pico se reiniciará y se conectará al Wi-Fi.\n"
+            "La configuración se escribió por USB. La Pico se reiniciará "
+            "y se conectará al Wi-Fi.\n"
             "Vuelve a conectar este PC a tu red y pulsa «Buscar en red».",
         )
 
@@ -262,7 +263,7 @@ class SenderApp:
         if self.connection is not None:
             try:
                 self.connection.release_all()
-            except OSError:
+            except (OSError, EOFError, ValueError):
                 self.connection.close()
                 self.connection = None
                 self.connect_button.configure(text="Conectar")
@@ -279,7 +280,7 @@ class SenderApp:
             if dx or dy:
                 try:
                     self.connection.move(dx, dy)
-                except OSError:
+                except (OSError, EOFError, ValueError):
                     self.disconnect()
         self.last_mouse = (event.x, event.y)
 
@@ -300,7 +301,7 @@ class SenderApp:
         if self.connection is not None:
             try:
                 self.connection.buttons(self.mouse_buttons)
-            except OSError:
+            except (OSError, EOFError, ValueError):
                 self.disconnect()
 
     def on_mouse_wheel(self, event):
@@ -316,7 +317,7 @@ class SenderApp:
                 delta = 1 if delta > 0 else -1
         try:
             self.connection.wheel(delta)
-        except OSError:
+        except (OSError, EOFError, ValueError):
             self.disconnect()
 
     def on_key_press(self, event):
@@ -339,7 +340,7 @@ class SenderApp:
             return
         try:
             self.connection.key(pressed, code)
-        except OSError:
+        except (OSError, EOFError, ValueError):
             self.disconnect()
 
     def on_close(self):

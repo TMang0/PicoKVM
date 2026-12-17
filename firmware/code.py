@@ -1,4 +1,5 @@
 import json
+import os
 import time
 
 import ipaddress
@@ -6,44 +7,68 @@ import microcontroller
 import socketpool
 import usb_hid
 import wifi
+from secure import (
+    NONCE_SIZE,
+    SecureChannel,
+    constant_time_equal,
+    derive_keys,
+    hmac_sha256,
+)
 
 
 PORT = 8765
 CONFIG_PATH = "/config.json"
-SETUP_SSID = "PicoKVM-Setup"
-SETUP_PASSWORD = "picokvm-setup"
+PROVISION_PATH = "/provision.json"
+HELLO = b"PICOKVM-SECURE-1\n"
 
 
 def log(message):
     print("PicoKVM:", message)
 
 
-def load_config():
+def load_json(path):
     try:
-        with open(CONFIG_PATH, "r") as file:
-            config = json.load(file)
-        if (
-            isinstance(config.get("ssid"), str)
-            and isinstance(config.get("password"), str)
-            and isinstance(config.get("token"), str)
-        ):
-            return config
-    except OSError:
-        pass
-    except ValueError as error:
-        log("configuracion invalida: {}".format(error))
+        with open(path, "r") as file:
+            return json.load(file)
+    except (OSError, ValueError):
+        return None
+
+
+def load_config():
+    config = load_json(CONFIG_PATH)
+    if not isinstance(config, dict):
+        return None
+    if (
+        isinstance(config.get("ssid"), str)
+        and isinstance(config.get("password"), str)
+        and isinstance(config.get("token"), str)
+        and len(config["token"]) == 64
+    ):
+        return config
     return None
 
 
-def save_config(config):
-    with open(CONFIG_PATH, "w") as file:
-        json.dump(config, file)
-
-
-def network_info():
-    if wifi.radio.connected:
-        return str(wifi.radio.ipv4_address), "station"
-    return str(wifi.radio.ipv4_address_ap), "setup"
+def provision_from_usb():
+    while True:
+        config = load_json(PROVISION_PATH)
+        if config is not None:
+            if (
+                isinstance(config.get("ssid"), str)
+                and 0 < len(config["ssid"]) <= 64
+                and isinstance(config.get("password"), str)
+                and len(config["password"]) <= 128
+                and isinstance(config.get("token"), str)
+                and len(config["token"]) == 64
+            ):
+                with open(CONFIG_PATH, "w") as file:
+                    json.dump(config, file)
+                os.remove(PROVISION_PATH)
+                log("configuracion recibida por USB; reiniciando")
+                time.sleep(0.5)
+                microcontroller.reset()
+            os.remove(PROVISION_PATH)
+            log("archivo de configuracion invalido")
+        time.sleep(1)
 
 
 def connect_wifi(config):
@@ -56,11 +81,35 @@ def connect_wifi(config):
         return False
 
 
-def start_setup_ap():
-    if wifi.radio.ap_active:
-        wifi.radio.stop_ap()
-    wifi.radio.start_ap(SETUP_SSID, SETUP_PASSWORD)
-    log("modo configuracion {} {}".format(SETUP_SSID, wifi.radio.ipv4_address_ap))
+def receive_exact(client, length):
+    data = bytearray()
+    while len(data) < length:
+        chunk = client.recv(length - len(data))
+        if not chunk:
+            raise EOFError()
+        data.extend(chunk)
+    return bytes(data)
+
+
+def send_exact(client, data):
+    remaining = memoryview(data)
+    while remaining:
+        sent = client.send(remaining)
+        if sent <= 0:
+            raise EOFError()
+        remaining = remaining[sent:]
+
+
+def receive_line(client, limit=1024):
+    data = bytearray()
+    while len(data) < limit:
+        chunk = client.recv(1)
+        if not chunk:
+            raise EOFError()
+        if chunk == b"\n":
+            return bytes(data)
+        data.extend(chunk)
+    raise ValueError("peticion demasiado grande")
 
 
 class HidController:
@@ -77,29 +126,23 @@ class HidController:
         self.pressed = set()
         self.buttons = 0
 
-    @staticmethod
-    def modifier(code):
-        if 0xE0 <= code <= 0xE7:
-            return 1 << (code - 0xE0)
-        return 0
-
     def update_keyboard(self):
-        normal_keys = [code for code in self.pressed if code < 0xE0]
-        normal_keys = normal_keys[:6]
+        keys = [code for code in self.pressed if code < 0xE0][:6]
         modifiers = 0
         for code in self.pressed:
-            modifiers |= self.modifier(code)
-        report = bytes([modifiers, 0] + normal_keys + [0] * (6 - len(normal_keys)))
-        self.keyboard.send_report(report)
+            if 0xE0 <= code <= 0xE7:
+                modifiers |= 1 << (code - 0xE0)
+        self.keyboard.send_report(
+            bytes([modifiers, 0] + keys + [0] * (6 - len(keys)))
+        )
 
     def key(self, pressed, code):
-        if not 0 < code < 0xF0:
-            return
-        if pressed:
-            self.pressed.add(code)
-        else:
-            self.pressed.discard(code)
-        self.update_keyboard()
+        if 0 < code < 0xF0:
+            if pressed:
+                self.pressed.add(code)
+            else:
+                self.pressed.discard(code)
+            self.update_keyboard()
 
     def move(self, dx, dy):
         self.mouse.send_report(bytes((self.buttons, dx & 0xFF, dy & 0xFF, 0)))
@@ -118,141 +161,84 @@ class HidController:
         self.mouse.send_report(bytes((0, 0, 0, 0)))
 
 
-def receive_line(client, limit=1024):
-    data = bytearray()
-    while len(data) < limit:
-        chunk = client.recv(min(128, limit - len(data)))
-        if not chunk:
-            raise EOFError()
-        newline = chunk.find(b"\n")
-        if newline >= 0:
-            data.extend(chunk[:newline])
-            return bytes(data).decode("utf-8")
-        data.extend(chunk)
-    raise ValueError("peticion demasiado grande")
-
-
-def send_json(client, value):
-    client.send(json.dumps(value).encode("utf-8") + b"\n")
-
-
-def setup_session(client):
-    request = json.loads(receive_line(client))
-    operation = request.get("op")
-    if operation == "info":
-        address, mode = network_info()
-        send_json(client, {"ok": True, "name": SETUP_SSID, "ip": address, "mode": mode})
-        return
-    if operation != "provision":
-        send_json(client, {"ok": False, "error": "operacion desconocida"})
-        return
-    ssid = request.get("ssid")
-    password = request.get("password")
-    token = request.get("token")
-    if (
-        not isinstance(ssid, str)
-        or not ssid
-        or len(ssid) > 64
-        or not isinstance(password, str)
-        or len(password) > 128
-        or not isinstance(token, str)
-        or len(token) < 24
-        or len(token) > 128
-    ):
-        send_json(client, {"ok": False, "error": "datos invalidos"})
-        return
-    save_config({"ssid": ssid, "password": password, "token": token})
-    send_json(client, {"ok": True, "restarting": True})
-    client.close()
-    time.sleep(1)
-    microcontroller.reset()
-
-
-def receive_exact(client, length):
-    data = bytearray()
-    while len(data) < length:
-        chunk = client.recv(length - len(data))
-        if not chunk:
-            raise EOFError()
-        data.extend(chunk)
-    return data
-
-
-def signed_byte(value):
-    return value - 256 if value > 127 else value
-
-
-def kvm_session(client, config, hid):
-    auth = receive_line(client)
-    if auth.startswith("{"):
+def authenticate(client, token):
+    first_line = receive_line(client) + b"\n"
+    if first_line.startswith(b"{"):
         try:
-            request = json.loads(auth)
+            request = json.loads(first_line.decode("utf-8"))
         except ValueError:
-            client.send(b"ERR\n")
-            return
+            return None
         if request.get("op") == "info":
-            address, mode = network_info()
-            send_json(
-                client,
-                {"ok": True, "name": "PicoKVM", "ip": address, "mode": mode},
-            )
-            return
-    if not auth.startswith("AUTH "):
-        client.send(b"ERR\n")
-        return
-    if auth[5:] != config["token"]:
-        client.send(b"DENIED\n")
-        return
-    client.send(b"OK\n")
-    log("cliente autorizado")
-    while True:
-        kind = receive_exact(client, 1)[0]
-        if kind == 0x01:
-            values = receive_exact(client, 4)
-            dx = values[0] | (values[1] << 8)
-            dy = values[2] | (values[3] << 8)
-            if dx > 32767:
-                dx -= 65536
-            if dy > 32767:
-                dy -= 65536
-            while dx or dy:
-                step_x = max(-127, min(127, dx))
-                step_y = max(-127, min(127, dy))
-                hid.move(step_x, step_y)
-                dx -= step_x
-                dy -= step_y
-        elif kind == 0x02:
-            hid.set_buttons(receive_exact(client, 1)[0])
-        elif kind == 0x03:
-            hid.wheel(signed_byte(receive_exact(client, 1)[0]))
-        elif kind == 0x04:
-            values = receive_exact(client, 2)
-            hid.key(bool(values[0]), values[1])
-        elif kind == 0x05:
-            hid.release_all()
-        elif kind == 0x06:
-            pass
-        else:
-            raise ValueError("tipo de mensaje desconocido")
+            response = {
+                "ok": True,
+                "name": "PicoKVM",
+                "ip": str(wifi.radio.ipv4_address),
+                "mode": "station",
+            }
+            send_exact(client, json.dumps(response).encode("utf-8") + b"\n")
+            return None
+    if first_line != HELLO:
+        return None
+    server_nonce = os.urandom(NONCE_SIZE)
+    send_exact(client, server_nonce)
+    client_nonce = receive_exact(client, NONCE_SIZE)
+    proof = receive_exact(client, 32)
+    master_key = token.encode("ascii")
+    expected = hmac_sha256(
+        master_key, b"PicoKVM auth " + server_nonce + client_nonce
+    )
+    if not constant_time_equal(proof, expected):
+        send_exact(client, b"DENIED\n")
+        return None
+    encryption_key, mac_key = derive_keys(master_key, server_nonce, client_nonce)
+    send_exact(client, b"OK\n")
+    return SecureChannel(client, encryption_key, mac_key, receiving=True)
+
+
+def process_event(channel, hid):
+    event = channel.decrypt()
+    kind = event[0]
+    if kind == 0x01 and len(event) == 5:
+        dx = int.from_bytes(event[1:3], "little", signed=True)
+        dy = int.from_bytes(event[3:5], "little", signed=True)
+        while dx or dy:
+            step_x = max(-127, min(127, dx))
+            step_y = max(-127, min(127, dy))
+            hid.move(step_x, step_y)
+            dx -= step_x
+            dy -= step_y
+    elif kind == 0x02 and len(event) == 2:
+        hid.set_buttons(event[1])
+    elif kind == 0x03 and len(event) == 2:
+        value = event[1] - 256 if event[1] > 127 else event[1]
+        hid.wheel(value)
+    elif kind == 0x04 and len(event) == 3:
+        hid.key(bool(event[1]), event[2])
+    elif kind == 0x05 and len(event) == 1:
+        hid.release_all()
+    elif kind == 0x06 and len(event) == 1:
+        pass
+    else:
+        raise ValueError("tipo o tamano de mensaje invalido")
 
 
 def serve(config, hid):
     pool = socketpool.SocketPool(wifi.radio)
     server = pool.socket(pool.AF_INET, pool.SOCK_STREAM)
     server.setsockopt(pool.SOL_SOCKET, pool.SO_REUSEADDR, 1)
-    server.bind((str(ipaddress.IPv4Address("0.0.0.0")), PORT))
+    server.bind((str(ipaddress.IPv4Address(wifi.radio.ipv4_address)), PORT))
     server.listen(1)
-    log("escuchando en puerto {}".format(PORT))
+    log("escuchando en {}:{}".format(wifi.radio.ipv4_address, PORT))
     while True:
         client = None
         try:
             client, address = server.accept()
             log("conexion desde {}".format(address))
             client.settimeout(15)
-            if config is None:
-                setup_session(client)
-            else:
-                kvm_session(client, config, hid)
+            channel = authenticate(client, config["token"])
+            if channel is not None:
+                while True:
+                    process_event(channel, hid)
         except EOFError:
             log("cliente desconectado")
         except (OSError, ValueError) as error:
@@ -264,12 +250,16 @@ def serve(config, hid):
 
 
 config = load_config()
-if config is None:
-    start_setup_ap()
-elif not connect_wifi(config):
-    start_setup_ap()
-    config = None
-
 hid = HidController()
-serve(config, hid)
+if config is None:
+    log("esperando provision.json en CIRCUITPY")
+    provision_from_usb()
+
+if connect_wifi(config):
+    serve(config, hid)
+while True:
+    log("sin Wi-Fi; reintentando en 10 segundos")
+    time.sleep(10)
+    if connect_wifi(config):
+        serve(config, hid)
 
