@@ -6,7 +6,6 @@ import microcontroller
 import socketpool
 import storage
 import usb_hid
-import watchdog
 import wifi
 from secure import (
     NONCE_SIZE,
@@ -29,8 +28,8 @@ def log(message):
 
 
 def feed_watchdog():
-    watchdog.timeout = WATCHDOG_TIMEOUT
-    watchdog.feed()
+    microcontroller.watchdog.timeout = WATCHDOG_TIMEOUT
+    microcontroller.watchdog.feed()
 
 
 def load_json(path):
@@ -104,7 +103,7 @@ def connect_wifi(config):
 def receive_exact(client, length):
     data = bytearray()
     while len(data) < length:
-        chunk = client.recv(length - len(data))
+        chunk = socket_recv(client, length - len(data))
         if not chunk:
             raise EOFError()
         data.extend(chunk)
@@ -123,13 +122,22 @@ def send_exact(client, data):
 def receive_line(client, limit=1024):
     data = bytearray()
     while len(data) < limit:
-        chunk = client.recv(1)
+        chunk = socket_recv(client, 1)
         if not chunk:
             raise EOFError()
         if chunk == b"\n":
             return bytes(data)
         data.extend(chunk)
     raise ValueError("peticion demasiado grande")
+
+
+def socket_recv(client, length):
+    try:
+        return client.recv(length)
+    except AttributeError:
+        buffer = bytearray(length)
+        received = client.recv_into(buffer)
+        return bytes(buffer[:received])
 
 
 class HidController:

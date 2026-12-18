@@ -87,7 +87,7 @@ class SecureChannel:
     def _receive_exact(self, length):
         output = bytearray()
         while len(output) < length:
-            chunk = self.socket.recv(length - len(output))
+            chunk = _socket_recv(self.socket, length - len(output))
             if not chunk:
                 raise EOFError()
             output.extend(chunk)
@@ -101,3 +101,12 @@ def _send_exact(socket, data):
         if sent <= 0:
             raise EOFError()
         remaining = remaining[sent:]
+
+
+def _socket_recv(socket, length):
+    try:
+        return socket.recv(length)
+    except AttributeError:
+        buffer = bytearray(length)
+        received = socket.recv_into(buffer)
+        return bytes(buffer[:received])
