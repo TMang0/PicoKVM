@@ -2,9 +2,9 @@ import json
 import os
 import time
 
-import ipaddress
 import microcontroller
 import socketpool
+import storage
 import usb_hid
 import wifi
 from secure import (
@@ -52,6 +52,12 @@ def provision_from_usb():
     while True:
         config = load_json(PROVISION_PATH)
         if config is not None:
+            try:
+                storage.remount("/", readonly=False)
+            except RuntimeError:
+                log("archivo detectado; reiniciando en modo privado")
+                time.sleep(0.5)
+                microcontroller.reset()
             if (
                 isinstance(config.get("ssid"), str)
                 and 0 < len(config["ssid"]) <= 64
@@ -72,29 +78,17 @@ def provision_from_usb():
 
 
 def connect_wifi(config):
-    try:
-        wifi.radio.connect(config["ssid"], config["password"], timeout=12)
-        log("Wi-Fi conectado, IP {}".format(wifi.radio.ipv4_address))
-        return True
-    except ConnectionError as error:
-        log("no se pudo conectar a Wi-Fi: {}".format(error))
-        return False
-
-
-def mark_configured():
-    with open("/configured.ok", "w") as file:
-        file.write("ok\n")
-    log("Wi-Fi verificado; ocultando almacenamiento USB")
-    time.sleep(0.5)
-    microcontroller.reset()
-
-
-def marker_exists():
-    try:
-        os.stat("/configured.ok")
-    except OSError:
-        return False
-    return True
+    for attempt in range(3):
+        try:
+            if wifi.radio.connected:
+                wifi.radio.stop_station()
+            wifi.radio.connect(config["ssid"], config["password"], timeout=12)
+            log("Wi-Fi conectado, IP {}".format(wifi.radio.ipv4_address))
+            return True
+        except (ConnectionError, OSError) as error:
+            log("intento Wi-Fi {} fallido: {}".format(attempt + 1, error))
+            time.sleep(2)
+    return False
 
 
 def receive_exact(client, length):
@@ -108,7 +102,7 @@ def receive_exact(client, length):
 
 
 def send_exact(client, data):
-    remaining = memoryview(data)
+    remaining = bytes(data)
     while remaining:
         sent = client.send(remaining)
         if sent <= 0:
@@ -239,30 +233,38 @@ def process_event(channel, hid):
 
 
 def serve(config, hid):
-    pool = socketpool.SocketPool(wifi.radio)
-    server = pool.socket(pool.AF_INET, pool.SOCK_STREAM)
-    server.setsockopt(pool.SOL_SOCKET, pool.SO_REUSEADDR, 1)
-    server.bind((str(ipaddress.IPv4Address(wifi.radio.ipv4_address)), PORT))
-    server.listen(1)
-    log("escuchando en {}:{}".format(wifi.radio.ipv4_address, PORT))
-    while True:
-        client = None
-        try:
-            client, address = server.accept()
-            log("conexion desde {}".format(address))
-            client.settimeout(15)
-            channel = authenticate(client, config["token"])
-            if channel is not None:
-                while True:
-                    process_event(channel, hid)
-        except EOFError:
-            log("cliente desconectado")
-        except (OSError, ValueError) as error:
-            log("sesion terminada: {}".format(error))
-        finally:
-            hid.release_all()
-            if client is not None:
-                client.close()
+    while wifi.radio.connected:
+        pool = socketpool.SocketPool(wifi.radio)
+        server = pool.socket(pool.AF_INET, pool.SOCK_STREAM)
+        server.setsockopt(pool.SOL_SOCKET, pool.SO_REUSEADDR, 1)
+        server.settimeout(2)
+        server.bind((str(wifi.radio.ipv4_address), PORT))
+        server.listen(1)
+        log("escuchando en {}:{}".format(wifi.radio.ipv4_address, PORT))
+        while wifi.radio.connected:
+            client = None
+            try:
+                client, address = server.accept()
+                log("conexion desde {}".format(address))
+                client.settimeout(15)
+                channel = authenticate(client, config["token"])
+                if channel is not None:
+                    while wifi.radio.connected:
+                        process_event(channel, hid)
+            except EOFError:
+                log("cliente desconectado")
+            except OSError as error:
+                if wifi.radio.connected and "timed out" not in str(error).lower():
+                    log("sesion terminada: {}".format(error))
+                if client is not None:
+                    break
+            except ValueError as error:
+                log("sesion rechazada: {}".format(error))
+            finally:
+                hid.release_all()
+                if client is not None:
+                    client.close()
+        server.close()
 
 
 config = load_config()
@@ -271,15 +273,12 @@ if config is None:
     log("esperando provision.json en CIRCUITPY")
     provision_from_usb()
 
-if connect_wifi(config):
-    if not marker_exists():
-        mark_configured()
-    serve(config, hid)
 while True:
-    log("sin Wi-Fi; reintentando en 10 segundos")
-    time.sleep(10)
     if connect_wifi(config):
-        if not marker_exists():
-            mark_configured()
+        log("credenciales verificadas")
         serve(config, hid)
+        log("Wi-Fi perdido; reconectando")
+    else:
+        log("sin Wi-Fi; nuevo intento en 10 segundos")
+    time.sleep(10)
 
