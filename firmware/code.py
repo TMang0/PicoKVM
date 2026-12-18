@@ -219,8 +219,12 @@ def process_event(channel, hid):
     event = channel.decrypt()
     kind = event[0]
     if kind == 0x01 and len(event) == 5:
-        dx = int.from_bytes(event[1:3], "little", signed=True)
-        dy = int.from_bytes(event[3:5], "little", signed=True)
+        dx = event[1] | (event[2] << 8)
+        dy = event[3] | (event[4] << 8)
+        if dx > 32767:
+            dx -= 65536
+        if dy > 32767:
+            dy -= 65536
         while dx or dy:
             step_x = max(-127, min(127, dx))
             step_y = max(-127, min(127, dy))
