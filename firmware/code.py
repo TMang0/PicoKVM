@@ -7,19 +7,12 @@ import socketpool
 import storage
 import usb_hid
 import wifi
-from secure import (
-    NONCE_SIZE,
-    SecureChannel,
-    constant_time_equal,
-    derive_keys,
-    hmac_sha256,
-)
 
 
 PORT = 8765
 CONFIG_PATH = "/config.json"
 PROVISION_PATH = "/provision.json"
-HELLO = b"PICOKVM-SECURE-1\n"
+HELLO = b"PICOKVM-LOCAL-1\n"
 WATCHDOG_TIMEOUT = 8
 
 
@@ -189,6 +182,17 @@ class HidController:
         self.mouse.send_report(bytes((0, 0, 0, 0)))
 
 
+class LocalChannel:
+    def __init__(self, socket):
+        self.socket = socket
+
+    def decrypt(self):
+        length = receive_exact(self.socket, 1)[0]
+        if not 1 <= length <= 16:
+            raise ValueError("marco invalido")
+        return receive_exact(self.socket, length)
+
+
 def authenticate(client, token):
     first_line = receive_line(client) + b"\n"
     if first_line.startswith(b"{"):
@@ -207,20 +211,8 @@ def authenticate(client, token):
             return None
     if first_line != HELLO:
         return None
-    server_nonce = os.urandom(NONCE_SIZE)
-    send_exact(client, server_nonce)
-    client_nonce = receive_exact(client, NONCE_SIZE)
-    proof = receive_exact(client, 32)
-    master_key = token.encode("ascii")
-    expected = hmac_sha256(
-        master_key, b"PicoKVM auth " + server_nonce + client_nonce
-    )
-    if not constant_time_equal(proof, expected):
-        send_exact(client, b"DENIED\n")
-        return None
-    encryption_key, mac_key = derive_keys(master_key, server_nonce, client_nonce)
-    send_exact(client, b"OK\n")
-    return SecureChannel(client, encryption_key, mac_key, receiving=True)
+    send_exact(client, b"LOCAL\n")
+    return LocalChannel(client)
 
 
 def process_event(channel, hid):

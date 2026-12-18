@@ -4,17 +4,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from secure import (
-    NONCE_SIZE,
-    SecureChannel,
-    derive_keys,
-    hmac_sha256,
-    random_nonce,
-)
-
 
 DEFAULT_PORT = 8765
-HELLO = b"PICOKVM-SECURE-1\n"
+HELLO = b"PICOKVM-LOCAL-1\n"
 
 
 class PicoKVMProtocolError(RuntimeError):
@@ -55,20 +47,10 @@ class PicoKVMConnection:
         self.socket = socket.create_connection((host, port), timeout=timeout)
         self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.socket.sendall(HELLO)
-        server_nonce = _receive_exact(self.socket, NONCE_SIZE)
-        client_nonce = random_nonce()
-        master_key = token.encode("ascii")
-        proof = hmac_sha256(
-            master_key, b"PicoKVM auth " + server_nonce + client_nonce
-        )
-        self.socket.sendall(client_nonce + proof)
-        if _read_line(self.socket) != b"OK":
+        if _read_line(self.socket) != b"LOCAL":
             self.close()
-            raise PicoKVMProtocolError("autenticación rechazada")
-        encryption_key, mac_key = derive_keys(
-            master_key, server_nonce, client_nonce
-        )
-        self.channel = SecureChannel(self.socket, encryption_key, mac_key)
+            raise PicoKVMProtocolError("la Pico no acepta conexiones locales")
+        self.channel = LocalChannel(self.socket)
 
     def move(self, dx, dy):
         dx = max(-32768, min(32767, int(dx)))
@@ -150,6 +132,16 @@ def circuitpy_volume():
         if candidate.exists():
             return candidate
     return None
+
+
+class LocalChannel:
+    def __init__(self, socket):
+        self.socket = socket
+
+    def encrypt(self, plaintext):
+        if not 1 <= len(plaintext) <= 16:
+            raise ValueError("mensaje fuera de rango")
+        self.socket.sendall(bytes((len(plaintext),)) + bytes(plaintext))
 
 
 def _windows_volume(label):

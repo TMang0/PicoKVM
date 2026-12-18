@@ -29,14 +29,15 @@ Connect the Pico to the receiver over USB. In the sender GUI click
 **Connect**, then click inside the dark control area. Press `Escape` to stop
 capture and release all keys and mouse buttons.
 
-Credentials are transferred over USB during setup. HID traffic is encrypted
-and authenticated on the local network. Do not expose port `8765` to the
-Internet.
+Credentials are transferred over USB during setup. HID sessions are currently
+restricted only by LAN access: they are not encrypted or authenticated. Any
+device able to reach the Pico on port `8765` can control the receiver. Use this
+mode only on a trusted network and never expose that port to the Internet.
 
-After configuration, CircuitPython's USB storage and serial console are
-disabled so the receiver cannot read the stored credentials. To erase and
-reconfigure the device, enter BOOTSEL and install CircuitPython again with a
-clear filesystem.
+After configuration, CircuitPython's USB storage is disabled so the receiver
+cannot read the stored credentials. A serial diagnostics console remains
+available over physical USB. To erase and reconfigure the device, enter BOOTSEL
+and install CircuitPython again with a clear filesystem.
 
 ## Tests
 
@@ -77,14 +78,15 @@ Conecta la Pico por USB al receptor. Desde la GUI del emisor pulsa
 **Conectar**, haz clic en el área oscura y controla el receptor. Pulsa
 `Escape` para liberar el teclado y el ratón.
 
-Las credenciales se transfieren por USB durante la configuración. El tráfico
-HID se cifra y autentica dentro de la red local. No expongas el puerto `8765`
-a Internet.
+Las credenciales se transfieren por USB durante la configuración. Las sesiones
+HID no están cifradas ni autenticadas: cualquier dispositivo con acceso a la
+Pico por la red local puede controlar el receptor. Usa este modo únicamente
+en una red confiable y nunca expongas el puerto `8765` a Internet.
 
-Después de configurar, se deshabilitan el almacenamiento USB y la consola
-serial de CircuitPython para que el receptor no pueda leer las credenciales.
-Para borrar y reconfigurar, entra en BOOTSEL y vuelve a instalar CircuitPython
-con el sistema de archivos limpio.
+Después de configurar, se deshabilita el almacenamiento USB de CircuitPython
+para que el receptor no pueda leer las credenciales. La consola serial queda
+disponible por USB físico para diagnóstico. Para borrar y reconfigurar, entra
+en BOOTSEL y vuelve a instalar CircuitPython con el sistema de archivos limpio.
 
 ## Pruebas
 
