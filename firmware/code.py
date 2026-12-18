@@ -6,6 +6,7 @@ import microcontroller
 import socketpool
 import storage
 import usb_hid
+import watchdog
 import wifi
 from secure import (
     NONCE_SIZE,
@@ -20,10 +21,16 @@ PORT = 8765
 CONFIG_PATH = "/config.json"
 PROVISION_PATH = "/provision.json"
 HELLO = b"PICOKVM-SECURE-1\n"
+WATCHDOG_TIMEOUT = 8
 
 
 def log(message):
     print("PicoKVM:", message)
+
+
+def feed_watchdog():
+    watchdog.timeout = WATCHDOG_TIMEOUT
+    watchdog.feed()
 
 
 def load_json(path):
@@ -79,15 +86,18 @@ def provision_from_usb():
 
 def connect_wifi(config):
     for attempt in range(3):
+        feed_watchdog()
         try:
             if wifi.radio.connected:
                 wifi.radio.stop_station()
-            wifi.radio.connect(config["ssid"], config["password"], timeout=12)
+            wifi.radio.connect(config["ssid"], config["password"], timeout=6)
             log("Wi-Fi conectado, IP {}".format(wifi.radio.ipv4_address))
             return True
         except (ConnectionError, OSError) as error:
             log("intento Wi-Fi {} fallido: {}".format(attempt + 1, error))
+            feed_watchdog()
             time.sleep(2)
+            feed_watchdog()
     return False
 
 
@@ -234,6 +244,7 @@ def process_event(channel, hid):
 
 def serve(config, hid):
     while wifi.radio.connected:
+        feed_watchdog()
         pool = socketpool.SocketPool(wifi.radio)
         server = pool.socket(pool.AF_INET, pool.SOCK_STREAM)
         server.setsockopt(pool.SOL_SOCKET, pool.SO_REUSEADDR, 1)
@@ -244,27 +255,33 @@ def serve(config, hid):
         while wifi.radio.connected:
             client = None
             try:
+                feed_watchdog()
                 client, address = server.accept()
                 log("conexion desde {}".format(address))
                 client.settimeout(15)
                 channel = authenticate(client, config["token"])
                 if channel is not None:
                     while wifi.radio.connected:
+                        feed_watchdog()
                         process_event(channel, hid)
             except EOFError:
+                feed_watchdog()
                 log("cliente desconectado")
             except OSError as error:
+                feed_watchdog()
                 if wifi.radio.connected and "timed out" not in str(error).lower():
                     log("sesion terminada: {}".format(error))
                 if client is not None:
                     break
             except ValueError as error:
+                feed_watchdog()
                 log("sesion rechazada: {}".format(error))
             finally:
                 hid.release_all()
                 if client is not None:
                     client.close()
         server.close()
+        feed_watchdog()
 
 
 config = load_config()
@@ -274,11 +291,13 @@ if config is None:
     provision_from_usb()
 
 while True:
+    feed_watchdog()
     if connect_wifi(config):
         log("credenciales verificadas")
         serve(config, hid)
         log("Wi-Fi perdido; reconectando")
     else:
         log("sin Wi-Fi; nuevo intento en 10 segundos")
-    time.sleep(10)
+    time.sleep(5)
+    feed_watchdog()
 
